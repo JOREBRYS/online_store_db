@@ -1,0 +1,209 @@
+-- 1) все активные товары с названием категории и производителя
+create view v_active_products as
+select p.id, p.name, p.price, p.stock_quantity, c.name as category, m.name as brand
+from products p
+join categories c
+on p.category_id = c.id
+join manufacturers m
+on p.manufacturer_id = m.id -- в таблице продукт я указал, что колонка manufacturer_id not null
+where p.is_active = 1; 
+
+-- 2) для каждого пользователя: id, first_name, last_name, email, total_orders (количество заказов), total_spent (сумма всех заказов), last_order_date (дата последнего заказа)
+
+create view v_user_order_summary as
+select u.id, u.first_name, u.last_name, u.email, count(o.id) as total_orders, coalesce(sum(o.total_amount), 0) as total_spent, max(o.order_date) as last_order_date
+from users u
+left join orders o
+on u.id = o.user_id
+group by u.id; 
+
+-- 3) полная информация о заказе
+
+create view v_order_details as
+select o.id as order_id, concat_ws(' ', u.first_name, u.last_name) as user_name, o.order_date, status, total_amount, shipping_address, 
+(select count(*) from order_items where order_id = o.id) as item_count, p.code as promocode
+from orders o
+join users u
+on o.user_id = u.id
+left join promocodes p
+on o.promocode_id = p.id;
+
+-- 4) последние 10 отзывов
+
+create or replace view v_recent_reviews as
+select p.name as product, concat_ws(' ', u.first_name, u.last_name) as user_name, r.rating, r.comment, r.created_at
+from users u
+join reviews r
+on u.id = r.user_id
+join products p
+on r.product_id = p.id
+order by r.created_at desc
+limit 10;
+
+-- 5) хранимая процедура оформления заказа
+
+delimiter //
+
+create procedure place_order(
+in p_user_id int,
+in P_shipping_address varchar(255),
+in p_promocode varchar(100),
+in p_items json,
+out p_order_id int)
+
+begin
+
+declare v_promo_id int;
+declare v_discount decimal(5, 2) default 0.00;
+declare v_total decimal(10, 2) default 0.00;
+declare v_order_id int;
+declare v_user_address varchar(255);
+declare v_product_id int;
+declare v_quantity int;
+declare v_price decimal(10, 2);
+declare v_stock int;
+declare done boolean;
+
+declare cur cursor for
+	select product_id, quantity
+	from JSON_TABLE(p_items, '$[*]' columns (product_id int path '$.product_id', quantity int path '$.quantity')) as item;
+
+declare continue handler FOR NOT FOUND set done = TRUE;
+
+declare exit handler for SQLEXCEPTION
+begin
+	rollback;
+	drop temporary table if exists tmp_items;
+	resignal;
+end;
+
+start transaction;
+
+create temporary table tmp_items(
+item_id int,
+quantity int,
+price_at_time decimal(10, 2)
+);
+
+if not exists (select 1 from users where id = p_user_id) then
+	signal sqlstate '45000' set MESSAGE_TEXT = 'пользователь с таки id не найден';
+end if;
+
+if p_shipping_address is not null then
+	set v_user_address = p_shipping_address;
+else
+	select address
+	into v_user_address
+	from users
+	where id = p_user_id;
+end if;
+
+if p_promocode is not null then
+	select id, discount_percent
+	into v_promo_id, v_discount
+	from promocodes
+	where code = p_promocode
+		and (expiry_date is null or expiry_date >= current_date())
+		and (used_count < max_uses);
+
+	if v_promo_id is null then
+		signal sqlstate '45000' set MESSAGE_TEXT = 'Промокод не найден';
+	end if;
+end if;
+
+open cur;
+read_loop: loop
+	fetch cur into v_product_id, v_quantity;
+	
+	if done then
+		leave read_loop;
+	end if;
+
+	if not exists (select 1 from products where id = v_product_id and is_active = 1) then
+		signal sqlstate '45000' set MESSAGE_TEXT = 'Товар не найден или неактивен';
+	end if;
+
+	select stock_quantity, price into v_stock, v_price from products where id = v_product_id;
+
+	if v_stock < v_quantity then
+		signal sqlstate '45000' set MESSAGE_TEXT = 'Недостаточно товара на складе';
+	end if;
+
+	set v_price = v_price * (1 - v_discount / 100);
+
+	update products set stock_quantity = stock_quantity - v_quantity where id = v_product_id;
+
+	set v_total = v_total + (v_price * v_quantity);
+
+	insert into tmp_items(item_id, quantity, price_at_time) values(v_product_id, v_quantity, v_price);
+end loop;
+close cur;
+
+if v_total = 0 then
+	signal sqlstate '45000' set MESSAGE_TEXT = 'заказ пустой'; 
+end if;
+
+insert into orders(user_id, order_date, status, total_amount, shipping_address, promocode_id) values
+(p_user_id, (now()), 'new', v_total, v_user_address, v_promo_id);
+
+set v_order_id = LAST_INSERT_ID();
+set p_order_id = v_order_id;
+
+insert into order_items(order_id, product_id, quantity, price_at_time, discount)
+select v_order_id, item_id, quantity, price_at_time, v_discount from tmp_items;
+
+drop temporary table tmp_items;
+
+if v_promo_id is not null then
+	update promocodes set used_count = used_count + 1 where id = v_promo_id;
+end if;
+
+commit;
+
+end //
+
+delimiter ;
+
+-- 6) Хранимая процедура для отчета по продажам
+
+delimiter //
+
+create procedure get_sales_report(in p_start_date date, in p_end_date date)
+begin
+
+select p.id as product_id, p.name as product_name, coalesce(sum(oi.quantity), 0) as total_quantity_sold,
+coalesce(sum(oi.quantity * oi.price_at_time), 0) as total_revenue, avg(oi.price_at_time) as average_price
+from products p
+left join order_items oi
+on p.id = oi.product_id
+left join orders o
+on (oi.order_id = o.id) and (o.status = 'delivered')
+where o.order_date between p_start_date and p_end_date
+group by p.id, p.name 
+order by total_revenue desc
+limit 20;
+
+end //
+
+delimiter ;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

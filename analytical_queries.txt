@@ -1,0 +1,94 @@
+-- 1) Общая статистика
+
+select 
+(select count(*) from products) as total_products,
+(select count(*) from users) as total_users,
+(select count(*) from orders) as total_orders,
+(select sum(total_amount) from orders) as total_revenue;
+
+-- 2) Топ-5 категорий по количеству товаров
+
+select c.name, count(p.id) as cnt
+from categories c
+left join products p on (c.id = p.category_id) and (p.is_active = 1)
+group by c.id
+order by cnt desc
+limit 5;
+
+-- 3) Топ-3 самых дорогих товара
+
+select p.name, p.price, c.name as category, coalesce(m.name, 'без производителя') as brand
+from products p
+join categories c on p.category_id = c.id
+left join manufacturers m on p.manufacturer_id = m.id
+where p.is_active = 1
+order by p.price desc
+limit 3;
+
+-- 4) Количество заказов по статусам
+
+select o.status, count(*) as total_orders
+from orders o
+group by o.status;
+
+-- 5) Общая выручка по месяцам (за последние 6 месяцев)
+
+select date_format(o.order_date, '%Y-%m') as month, sum(o.total_amount)
+from orders o
+where (o.status = 'delivered') and (o.order_date >= date_sub(current_date(), interval 6 month))
+group by month;
+
+-- 6) Самый активный пользователь (по количеству заказов)
+
+select u.first_name, u.last_name, u.email, count(*)
+from users u
+join orders o
+on u.id = o.user_id
+group by u.id
+having count(*) = (select max(count_orders) from (select count(*) as count_orders from orders group by user_id) as counts);
+
+-- 7) овары, которые ни разу не заказывали
+
+select p.name
+from products p
+left join order_items oi
+on p.id = oi.product_id
+where (p.is_active = 1) and (oi.id is null);
+
+-- 8) Средняя стоимость заказа по месяцам (за последние 6 месяцев)
+
+select date_format(o.order_date, '%Y-%m') as month, avg(o.total_amount) as avrage
+from orders o
+where (o.status = 'delivered') and (o.order_date >= date_sub(current_date(), interval 6 month))
+group by month;
+
+-- 9) Отзывы с высокой оценкой и их авторы
+
+select p.name, r.rating, r.comment, u.first_name, u.last_name
+from products p
+join reviews r
+on p.id = r.product_id
+join users u
+on r.user_id = u.id
+where r.rating = 5
+order by r.created_at desc;
+
+-- 10) Ранжирование товаров по продажам с оконной функцией
+
+select name, quantity, pos
+from (select name, quantity,
+row_number() over(order by quantity desc) as pos
+from (select p.name as name, sum(quantity) as quantity
+from products p join order_items oi on p.id = oi.product_id group by p.id) as quantity_saled) as ranked
+where pos <= 10;
+
+-- 11) Вывод пользователей с более чем 1 заказом
+
+select u.first_name, u.last_name, count(*) as cnt, sum(o.total_amount) as total, avg(o.total_amount) as avrage,
+min(o.order_date) as first_order_date, max(o.order_date) as last_order_date
+from users u
+join orders o
+on u.id = o.user_id
+group by u.id
+having count(*) > 1
+order by total desc;

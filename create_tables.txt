@@ -1,0 +1,110 @@
+create table categories(
+id int auto_increment primary key,
+name varchar(100) not null unique,
+parent_id int,
+description text,
+
+foreign key (parent_id) references categories(id)
+on delete restrict
+);
+
+create table manufacturers(
+id int auto_increment primary key,
+name varchar(100) not null unique,
+country varchar(50)
+);
+
+create table products(
+id int auto_increment primary key,
+name varchar(255) not null, 
+description text,
+price decimal(10, 2) not null check( price >= 0),
+category_id int not null,
+manufacturer_id int not null,
+stock_quantity int not null default 0 check(stock_quantity >= 0),
+createrd_at datetime default (current_timestamp()),
+is_active tinyint(1) default 1,
+
+foreign key (category_id) references categories(id) 
+on delete restrict,
+
+foreign key (manufacturer_id) references manufacturers(id)
+on delete restrict
+);
+
+create index products_name_idx on products(name);
+
+create table users(
+id int auto_increment primary key,
+first_name varchar(50) not null,
+last_name varchar(50) not null,
+email varchar(100) not null unique,
+passward_hash varchar(255) not null,
+phone varchar(20),
+address varchar(255),
+registered_at datetime default (current_timestamp()),
+is_active tinyint(1) default 1
+);
+
+create table promocodes(
+id int auto_increment primary key,
+code varchar(100) not null,
+discount_percent decimal(5, 2) check (discount_percent between 0 and 100),
+expiry_date date,
+max_users int default 1,
+used_count int default 0
+);
+
+create index promocodes_code_idx on promocodes(code);
+
+
+create table orders(
+id int auto_increment primary key,
+user_id int not null,
+order_date datetime default (current_timestamp()),
+status enum('new', 'paid', 'shipped', 'delivered', 'cancelled') default 'new',
+total_amount decimal(10, 2) not null check(total_amount >= 0),
+shipping_address varchar(255),
+promocode_id int,
+
+foreign key (user_id) references users(id)
+on delete cascade,
+
+foreign key (promocode_id) references promocodes (id) on delete set null
+);
+
+create index order_status_idx on orders(status);
+
+create table order_items(
+id int auto_increment primary key,
+order_id int not null,
+product_id int not null,
+quantity int not null check(quantity >= 0),
+price_at_time decimal(10, 2) not null,
+discount decimal default 0.00 check (discount between 0 and 100),
+
+foreign key (order_id) references orders(id)
+on delete cascade,
+
+foreign key (product_id) references products(id)
+on delete cascade
+);
+
+create table reviews(
+id int auto_increment unique,
+user_id int not null,
+product_id int not null,
+rating tinyint check(rating between 1 and 5),
+comment text,
+created_at datetime default (current_timestamp()),
+
+foreign key (user_id) references users(id)
+on delete cascade,
+
+foreign key (product_id) references products(id)
+on delete cascade,
+
+primary key(user_id, product_id)
+);
+
+create index reviews_user_id_product_id_idx on reviews(user_id, product_id);
