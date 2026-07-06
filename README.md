@@ -32,9 +32,13 @@ JSON-функции (JSON_TABLE)
 📁 Структура проекта
 text
 online-store-db/
+
 ├── create_tables.txt        – создание таблиц и индексов
+
 ├── insert_test_data.txt     – тестовые данные
+
 ├── views_and_procedure.txt  – представления и хранимые процедуры
+
 └── analytical_queries.txt   – аналитические запросы
 
 🚀 Как развернуть
